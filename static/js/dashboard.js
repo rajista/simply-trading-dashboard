@@ -505,7 +505,7 @@
                 <strong>${escapeHtml(period.label)}</strong>
                 <span>FII net</span><b class="${tone(period.fii)}">${crore(period.fii)}</b>
                 <span>DII net</span><b class="${tone(period.dii)}">${crore(period.dii)}</b>
-                <small class="${period.complete ? "" : "partial"}">${period.sessions} sessions · ${period.complete ? "complete window" : `partial coverage: ${escapeHtml(period.coverage)}`}</small>
+                <small class="${period.complete ? "" : "partial"}">${period.sessions} sessions · ${period.complete ? "observed window" : "insufficient history"}: ${escapeHtml(period.coverage)}</small>
             </article>
         `).join("");
         const chartRows = (payload.history || []).map((row) => `

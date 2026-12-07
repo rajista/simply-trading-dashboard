@@ -22,6 +22,8 @@ from app import (
     build_heatmap,
     build_insights,
     build_fii_dii_flow_insights,
+    contribution_panel,
+    monthly_price_change,
     build_institutional_deal_trends,
     build_sector_performance,
     build_stock_hover_data_with_details,
@@ -366,6 +368,29 @@ class DataModelTests(unittest.TestCase):
         self.assertEqual(insights["history"][-1]["date"], "2026-07-17")
         self.assertEqual(insights["periods"][0]["sessions"], 2)
         self.assertFalse(insights["periods"][2]["complete"])
+        self.assertIsNone(insights["periods"][2]["fii"])
+
+    def test_flow_windows_are_independent_and_incomplete_totals_are_absent(self):
+        history = [{"date": stamp.strftime("%Y-%m-%d"), "fii": 2, "dii": -1}
+                   for stamp in pd.bdate_range("2024-01-01", "2026-06-01")]
+        periods = build_fii_dii_flow_insights(history)["periods"]
+        self.assertEqual(len({p["fii"] for p in periods}), 4)
+        for p in periods:
+            self.assertEqual(p["fii"], 2 * p["sessions"])
+            self.assertEqual(p["dii"], -p["sessions"])
+        short = build_fii_dii_flow_insights(history[-18:])["periods"]
+        self.assertTrue(all(p["fii"] is None and p["dii"] is None for p in short))
+
+    def test_month_and_contribution_fallbacks(self):
+        self.assertAlmostEqual(monthly_price_change([100] * 21 + [120]), 20)
+        self.assertIsNone(monthly_price_change([100] * 21))
+        rows = [{"display_symbol": "A", "percent": 2, "free_float_market_cap": 300},
+                {"display_symbol": "B", "percent": -1, "free_float_market_cap": 100}]
+        panel = contribution_panel(rows)
+        self.assertEqual(panel["leaders"][0]["value"], 1.5)
+        self.assertEqual(panel["drags"][0]["value"], -0.25)
+        del rows[0]["free_float_market_cap"]
+        self.assertEqual(contribution_panel(rows)["unit"], "%")
 
     def test_institutional_deals_classify_explicit_clients_and_rank_stocks(self):
         self.assertEqual(classify_institutional_client("Axis Mutual Fund"), "DII")
@@ -545,6 +570,7 @@ class DataModelTests(unittest.TestCase):
         )
         self.assertEqual(panels["earnings"][0]["symbol"], "TCS")
         self.assertTrue(any(event["type"] == "Corporate" for event in panels["events"]))
+        self.assertTrue(any(event["title"] == "TCS results" for event in panels["events"]))
         self.assertFalse(any(event["type"] == "Market" for event in panels["events"]))
         self.assertFalse(any("regular trading session" in event["title"] for event in panels["events"]))
 
@@ -629,7 +655,7 @@ class RouteTests(unittest.TestCase):
         self.assertIn("Upcoming Earnings Release", html)
         self.assertIn("Simply Trading", html)
         self.assertIn("/static/css/style.css?v=20260717-8", html)
-        self.assertIn("/static/js/dashboard.js?v=20260717-8", html)
+        self.assertIn("/static/js/dashboard.js?v=20261207-1", html)
         self.assertIn("AI Option Chain Analysis", html)
         self.assertIn("Analyse Options", html)
         self.assertIn("FII / DII Cash Activity", html)

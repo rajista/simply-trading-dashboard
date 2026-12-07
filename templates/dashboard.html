@@ -231,9 +231,11 @@
         </article>
         <article class="compact-ranking panel">
             <h2>NIFTY Contribution</h2>
+            <small>{{ contribution.note }}</small>
             <div class="ranking-columns">
-                <div><small>Leaders</small>{% for row in market.contribution_leaders %}<span class="stock-ticker" data-symbol="{{ row.display_symbol }}" tabindex="0"><b>{{ row.display_symbol }}</b><em class="positive">{{ "%+.3f"|format(row.nifty_impact) }}</em></span>{% endfor %}</div>
-                <div><small>Drags</small>{% for row in market.contribution_drags %}<span class="stock-ticker" data-symbol="{{ row.display_symbol }}" tabindex="0"><b>{{ row.display_symbol }}</b><em class="negative">{{ "%+.3f"|format(row.nifty_impact) }}</em></span>{% endfor %}</div>
+                {% for title, items, tone in [('Leaders', contribution.leaders, 'positive'), ('Drags', contribution.drags, 'negative')] %}
+                <div><small>{{ title }}</small>{% for row in items %}<span class="stock-ticker" data-symbol="{{ row.symbol }}" tabindex="0"><b>{{ row.symbol }}</b><em class="{{ tone }}">{{ "%+.3f"|format(row.value) }}{{ contribution.unit }}</em></span>{% else %}<small>None in available quotes</small>{% endfor %}</div>
+                {% endfor %}
             </div>
         </article>
         <article class="compact-ranking panel">
@@ -244,9 +246,9 @@
         </article>
         <article class="sector-rotation panel">
             <h2>Sector Rotation <small>1D / 1M</small></h2>
-            {% for sector in market.sector_rotation[:6] %}
-            <div><span>{{ sector.name }}</span><b class="{{ 'positive' if sector.percent >= 0 else 'negative' }}">{{ "%+.1f%%"|format(sector.percent) }}</b><em class="{{ 'positive' if sector.month_change >= 0 else 'negative' }}">{{ "%+.1f%%"|format(sector.month_change) }}</em></div>
-            {% endfor %}
+            {% for sector in (market.sector_rotation or market.sectors)[:6] %}
+            <div><span>{{ sector.name }}</span><b class="{{ 'positive' if sector.percent >= 0 else 'negative' }}">{{ "%+.1f%%"|format(sector.percent) }}</b>{% if sector.month_change is number %}<em class="{{ 'positive' if sector.month_change >= 0 else 'negative' }}">{{ "%+.1f%%"|format(sector.month_change) }}</em>{% else %}<em>1M unavailable</em>{% endif %}</div>
+            {% else %}<small>No sector quotes available.</small>{% endfor %}
         </article>
     </section>
 
@@ -310,7 +312,7 @@
                 <span class="event-type event-{{ event.type|lower }}">{{ event.type }}</span>
                 <div><strong>{{ event.title }}</strong><small>{{ event.time }} &middot; {{ event.detail }}</small></div>
             </div>
-        {% else %}<div class="unavailable">No nearby events available</div>{% endfor %}
+        {% else %}<p>No upcoming dates reported for tracked companies. <a href="https://www.nseindia.com/companies-listing/corporate-filings-actions">Check NSE corporate actions</a>.</p>{% endfor %}
         </div>
     </article>
 

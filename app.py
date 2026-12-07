@@ -47,7 +47,10 @@ NSE_NIFTY_500_API = (
 )
 NSE_ALL_INDICES_API = "https://www.nseindia.com/api/allIndices"
 NSE_FII_DII_API = "https://www.nseindia.com/api/fiidiiTradeReact"
-FII_DII_HISTORY_ARCHIVE_URL = "https://fii-diidata.mrchartist.com/api/history-full"
+FII_DII_HISTORY_ARCHIVE_URL = (
+    "https://raw.githubusercontent.com/aswinv90/indian-market-historical-data/"
+    "main/data/FLOWS/fii_dii_cash.csv"
+)
 NSE_BULK_BLOCK_REPORT_URL = "https://www.nseindia.com/report-detail/display-bulk-and-block-deals"
 NSE_BULK_BLOCK_HISTORY_API = "https://www.nseindia.com/api/historicalOR/bulk-block-short-deals"
 NSE_HISTORICAL_DEAL_APIS = {
@@ -752,7 +755,13 @@ def fetch_fii_dii_history_archive():
         headers={"User-Agent": "Mozilla/5.0 SimplyTrading/1.0", "Accept": "application/json"},
     )
     response.raise_for_status()
-    return normalize_fii_dii_history(response.json())
+    records = csv.DictReader(StringIO(response.text.lstrip("\ufeff")))
+    if not {"Date", "FII_Net_Cr", "DII_Net_Cr"}.issubset(records.fieldnames or []):
+        raise ValueError("Unrecognized cash-flow archive columns")
+    return normalize_fii_dii_history([
+        {"d": r["Date"], "fn": r["FII_Net_Cr"], "dn": r["DII_Net_Cr"]}
+        for r in records
+    ])
 
 
 def get_stock_universe():
@@ -1347,6 +1356,14 @@ def update_live_row_metrics(rows, now=None):
     return rows
 
 
+def monthly_price_change(closes):
+    if len(closes) < 22:
+        return None
+    window = closes.iloc if isinstance(closes, pd.Series) else closes
+    start, end = _parse_number(window[-22]), _parse_number(window[-1])
+    return (end / start - 1) * 100 if start and start > 0 and end is not None else None
+
+
 def build_stock_rows(quotes, history, stocks):
     rows = []
     for stock in stocks:
@@ -1444,7 +1461,8 @@ def build_stock_rows(quotes, history, stocks):
                 ],
                 "market_cap": quote.get("market_cap"),
                 "free_float_market_cap": None,
-                "month_change": None,
+                # Approximate one month with 21 sessions when NSE's 30D field is absent.
+                "month_change": monthly_price_change(closes),
                 "year_change": None,
                 "previous_close": previous_close,
                 "prior20_high": prior20_high,
@@ -2266,6 +2284,7 @@ def seconds_until_next_ist_midnight(now=None):
 def refresh_fii_dii_cache():
     """Fetch the daily institutional-flow report once after the market closes."""
     data = fetch_fii_dii_activity()
+    record_fii_dii_history(data)
     with _CACHE_LOCK:
         _CACHE["fii_dii"] = {
             "data": data,
@@ -3313,6 +3332,27 @@ def apply_nifty_impact(rows, snapshot):
     return rows
 
 
+def contribution_panel(rows):
+    """Use float weights where possible; never disguise a proxy as index impact."""
+    for field, note in (("index_weight", "Free-float weighted"),
+                        ("free_float_market_cap", "Free-float weighted"),
+                        ("market_cap", "Full market-cap proxy, not index weights")):
+        weights = [_parse_number(row.get(field)) for row in rows]
+        if rows and all(weight is not None and weight > 0 for weight in weights):
+            total = sum(weights)
+            values = [(row, w / total * row["percent"]) for row, w in zip(rows, weights)
+                      if row.get("percent") is not None]
+            unit = " pp"
+            break
+    else:
+        note, unit = "Index weights unavailable; showing daily price movers", "%"
+        values = [(row, row["percent"]) for row in rows if row.get("percent") is not None]
+    ranked = sorted(({"symbol": row["display_symbol"], "value": value} for row, value in values),
+                    key=lambda item: item["value"])
+    return {"note": note, "unit": unit, "leaders": [i for i in reversed(ranked) if i["value"] > 0][:6],
+            "drags": [i for i in ranked if i["value"] < 0][:6]}
+
+
 def merge_stock_lists(primary, secondary):
     merged = {}
     for stock in primary + secondary:
@@ -3565,13 +3605,13 @@ def record_market_breadth_history(breadth, market_stats, now=None):
 
 
 def record_fii_dii_history(rows):
-    if not rows:
-        return []
     with _CACHE_LOCK:
         cached = _CACHE.get(FII_DII_HISTORY_KEY)
     if not cached:
         cached = _read_persistent_cache(FII_DII_HISTORY_KEY)
     history = list(cached.get("data") or []) if isinstance(cached, dict) else []
+    if not rows:
+        return history
     by_date = {}
     for item in history:
         if not isinstance(item, dict):
@@ -3589,7 +3629,7 @@ def record_fii_dii_history(rows):
             entry["fii"] = row.get("net")
         elif category.startswith("DII"):
             entry["dii"] = row.get("net")
-    history = sorted(by_date.values(), key=lambda item: item["date"])[-520:]
+    history = sorted(by_date.values(), key=lambda item: item["date"])[-731:]
     with _CACHE_LOCK:
         _CACHE[FII_DII_HISTORY_KEY] = {
             "data": history,
@@ -3613,7 +3653,7 @@ def merge_fii_dii_history(*histories):
                 value = _parse_number(item.get(key))
                 if value is not None:
                     existing[key] = value
-    return sorted(by_date.values(), key=lambda item: item["date"])[-520:]
+    return sorted(by_date.values(), key=lambda item: item["date"])[-731:]
 
 
 _DII_CLIENT_TERMS = (
@@ -3746,17 +3786,23 @@ def build_fii_dii_flow_insights(history, deal_data=None):
     periods = []
     for key, label, days in period_definitions:
         cutoff = end_date - timedelta(days=days)
-        selected = [row for row in history if date.fromisoformat(row["date"]) >= cutoff]
-        complete = start_date <= cutoff + timedelta(days=7)
+        selected = [row for row in history if date.fromisoformat(row["date"]) > cutoff]
+        dates = [date.fromisoformat(row["date"]) for row in selected]
+        # Check both ends and internal gaps. Without an exchange calendar we
+        # report observed sessions, not a guarantee of every trading session.
+        complete = (start_date <= cutoff and all((b-a).days <= 7
+                    for a, b in zip([cutoff] + dates, dates))
+                    and all(row.get("fii") is not None and row.get("dii") is not None
+                            for row in selected))
         periods.append(
             {
                 "key": key,
                 "label": label,
-                "fii": round(sum(float(row.get("fii") or 0) for row in selected), 2),
-                "dii": round(sum(float(row.get("dii") or 0) for row in selected), 2),
+                "fii": round(sum(row["fii"] for row in selected), 2) if complete else None,
+                "dii": round(sum(row["dii"] for row in selected), 2) if complete else None,
                 "sessions": len(selected),
                 "complete": complete,
-                "coverage": f"{start_date.strftime('%d %b %Y')} to {end_date.strftime('%d %b %Y')}",
+                "coverage": f"{dates[0]:%d %b %Y} to {end_date:%d %b %Y}",
             }
         )
     return {
@@ -4227,6 +4273,7 @@ def _fetch_symbol_calendar(stock):
         "name": stock["name"],
         "earnings_dates": normalized_earnings,
         "ex_dividend": ex_dividend if isinstance(ex_dividend, date) else None,
+        "payment_date": calendar.get("Dividend Date"),
     }
 
 
@@ -4257,6 +4304,18 @@ def build_calendar_panels(entries, today=None):
                         "name": entry["name"],
                     }
                 )
+        if earnings_dates := sorted(d for d in entry["earnings_dates"] if d >= today):
+            first = earnings_dates[0]
+            events.append({"date": first, "date_label": first.strftime("%b %d"),
+                           "time": "Expected", "type": "Earnings",
+                           "title": f"{entry['symbol']} results", "detail": entry["name"]})
+        payment = entry.get("payment_date")
+        if isinstance(payment, datetime):
+            payment = payment.date()
+        if isinstance(payment, date) and payment >= today:
+            events.append({"date": payment, "date_label": payment.strftime("%b %d"),
+                           "time": "All day", "type": "Dividend",
+                           "title": f"{entry['symbol']} dividend payment", "detail": entry["name"]})
         ex_date = entry["ex_dividend"]
         if ex_date and ex_date >= today:
             events.append(
@@ -4605,7 +4664,7 @@ def fii_dii_insights_api():
     payload.update(
         {
             "stale": bool(current_stale or archive_stale or deal_stale),
-            "aggregate_source": "NSE cash-market activity; historical values cached from a public NSE-data archive",
+            "aggregate_source": "NSE daily cash-market activity and Indian Market Historical Data (aswinv90) daily cash-flow archive",
             "deal_source": (deal_data or {}).get("source", "unavailable"),
         }
     )
@@ -4800,6 +4859,9 @@ def refresh_live_market_dashboard_cache(stocks, broad_stocks, key):
         pass
     update_live_row_metrics(broad_rows)
     data["indices"] = build_index_cards(index_history, index_cards) if isinstance(index_history, pd.DataFrame) else data.get("indices", [])
+    for row in broad_rows:
+        if row.get("month_change") is None:
+            row["month_change"] = monthly_price_change(row.get("chart_series") or [])
     return _refresh_dashboard_collections(data, nifty_snapshot, snapshot_timestamp)
 
 
@@ -5031,6 +5093,7 @@ def dashboard():
         constituents_stale=market_context["constituents_stale"],
         broad_universe_count=len(broad_stocks),
         nearby_events=calendar["events"],
+        contribution=contribution_panel(market.get("nifty50_rows", [])),
         earnings=earnings,
         market_brief=brief,
         format_market_cap=format_market_cap,
